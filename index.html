@@ -1,0 +1,1040 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driftyard VR</title>
+<meta name="claude:search" content="Driftyard is a VR-only building sandbox for WebXR headsets with motion controllers. On a floating island in the sky you spawn, grab, stack, throw, paint, pin and erase physics blocks, and switch gravity between Earth, Moon and zero. The page shows a slowly circling 3D preview of the island with an Enter VR button. Similar to physics toy boxes and creative-mode block builders.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1b30);--ink:light-dark(#13203a,#eef3ff);--soft:light-dark(#4b5873,#a9b6cf);--line:light-dark(#e3e8f1,#24324d);--acc:#ff5a3c}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{height:100%}
+body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font:16px/1.55 Nunito,system-ui,sans-serif;display:grid;grid-template-rows:minmax(300px,1fr) auto;overflow-x:clip}
+#stage{position:relative;min-height:300px;background:linear-gradient(#2a66d9,#cde3ff 62%,#ffd4ad)}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block}
+#vrnote{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);margin:0;padding:14px 22px;border-radius:16px;background:rgba(16,28,50,.88);color:#fff;font:600 20px/1.2 Fredoka,system-ui,sans-serif;text-align:center}
+main{padding:clamp(22px,3.2vw,40px) max(5vw,16px)}
+@media(min-width:900px){html,body{height:100%}body{grid-template-columns:minmax(0,1fr) 440px;grid-template-rows:minmax(0,1fr)}main{overflow:auto;padding:40px 36px}}
+h1{font:600 clamp(40px,5vw,52px)/1.05 Fredoka,system-ui,sans-serif;margin:0 0 12px}
+.lede{margin:0 0 24px;font-size:17px;max-width:34em}
+#enter{font:600 20px/1 Fredoka,system-ui,sans-serif;min-height:56px;padding:0 32px;border:0;border-radius:999px;background:var(--acc);color:#fff;cursor:pointer}
+#enter:hover:not(:disabled){filter:brightness(1.07)}
+#enter:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+#enter:disabled{background:light-dark(#d5dbe6,#2a3854);color:light-dark(#566279,#9aa8c4);cursor:not-allowed}
+#status{margin:14px 0 0;display:flex;gap:10px;align-items:baseline;color:var(--soft)}
+#status::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;background:#9aa6bd;transform:translateY(-1px)}
+#status[data-s=ok]::before{background:#33b552}
+#status[data-s=bad]::before{background:var(--acc)}
+h2{font:600 21px/1.2 Fredoka,system-ui,sans-serif;margin:32px 0 12px}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 18px;margin:0}
+dt{font-weight:800;white-space:nowrap}
+dd{margin:0;color:var(--soft)}
+.note{margin:24px 0 0;font-size:14px;color:var(--soft);border-top:1px solid var(--line);padding-top:14px}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="view" aria-label="Preview of the floating island"></canvas><p id="vrnote" hidden>You’re in VR. Look through your headset.</p></div>
+<main>
+<h1>Driftyard</h1>
+<p class="lede">A floating island, a bin of blocks and gravity you can switch off. Stack, throw, paint and pin things in mid-air with your own hands. This one only runs in a VR headset.</p>
+<button id="enter" type="button" disabled>Enter VR</button>
+<p id="status">Looking for a headset…</p>
+<h2>In the headset</h2>
+<dl>
+<dt>Trigger</dt><dd>Use your tool. Build puts a new block in your hand.</dd>
+<dt>Grip</dt><dd>Grab anything, near or far. Let go mid-swing to throw.</dd>
+<dt>Left stick</dt><dd>Walk</dd>
+<dt>Right stick</dt><dd>Turn. Push up or down while holding something to reel it out or in.</dd>
+<dt>A / B</dt><dd>Next tool / undo</dd>
+<dt>X / Y</dt><dd>Next shape / show or hide the palette</dd>
+<dt>Palette</dt><dd>On your left hand. Point at it to pick a tool, shape, color, size or gravity.</dd>
+<dt>Tools</dt><dd>Build, Paint, Copy, Pin (freezes a block in mid-air), Push and Erase</dd>
+</dl>
+<p class="note">Needs a WebXR headset with motion controllers, such as Meta Quest. Your island is kept in this browser.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+<script>
+{
+const $ = i => document.getElementById(i);
+const statusEl = $('status'), btn = $('enter'), cv = $('view'), stage = $('stage'), vrnote = $('vrnote');
+const setStatus = (s, txt) => { statusEl.dataset.s = s; statusEl.textContent = txt; };
+
+if (!window.THREE || !window.CANNON) setStatus('bad', 'The 3D engine did not load. Check your connection and reload the page.');
+else try { main(); } catch (e) { console.error(e); setStatus('bad', 'The game could not start: ' + e.message); }
+
+function main(){
+const T = THREE, C = CANNON;
+const R = 14, MAX = 300, KEY = 'driftyard.v1', Q0 = [0, 0, 0, 1];
+
+const SHAPES = [
+  {n: 'Cube',   t: 'box',  e: [0.3, 0.3, 0.3]},
+  {n: 'Brick',  t: 'box',  e: [0.4, 0.2, 0.2]},
+  {n: 'Plank',  t: 'box',  e: [1.0, 0.08, 0.24]},
+  {n: 'Ball',   t: 'ball', r: 0.16},
+  {n: 'Pillar', t: 'cyl',  r: 0.1, h: 0.6},
+];
+const COLORS = ['#f2543d', '#ff9f1c', '#ffd23f', '#5bc94f', '#3a86ff', '#b07a46', '#f4f1ea', '#2b2d33'];
+const SIZES = [{n: 'Small', k: 0.6}, {n: 'Medium', k: 1}, {n: 'Large', k: 1.6}];
+const TOOLS = [
+  {id: 'build', n: 'Build', c: '#ffd23f'},
+  {id: 'paint', n: 'Paint', c: '#ff6fb5'},
+  {id: 'copy',  n: 'Copy',  c: '#4cc9f0'},
+  {id: 'pin',   n: 'Pin',   c: '#ffffff'},
+  {id: 'push',  n: 'Push',  c: '#ff9f1c'},
+  {id: 'erase', n: 'Erase', c: '#f2543d'},
+];
+const GRAVS = [{n: 'Earth', g: -9.8}, {n: 'Moon', g: -1.6}, {n: 'Zero G', g: 0}];
+const S = {tool: 0, shape: 0, color: 0, size: 1, grav: 0, palette: true};
+
+const STARTER = [
+  {s: 0, c: 0, k: 1, p: [-0.42, 0.15, -1.7], q: Q0},
+  {s: 0, c: 1, k: 1, p: [-0.42, 0.452, -1.7], q: Q0},
+  {s: 0, c: 1, k: 1, p: [0.42, 0.15, -1.7], q: Q0},
+  {s: 0, c: 0, k: 1, p: [0.42, 0.452, -1.7], q: Q0},
+  {s: 2, c: 5, k: 1, p: [0, 0.645, -1.7], q: Q0},
+  {s: 1, c: 2, k: 1, p: [1.3, 0.1, -2.5], q: Q0},
+  {s: 1, c: 6, k: 1, p: [1.71, 0.1, -2.5], q: Q0},
+  {s: 1, c: 2, k: 1, p: [2.12, 0.1, -2.5], q: Q0},
+  {s: 1, c: 6, k: 1, p: [1.505, 0.302, -2.5], q: Q0},
+  {s: 1, c: 2, k: 1, p: [1.915, 0.302, -2.5], q: Q0},
+  {s: 3, c: 4, k: 1, p: [1.0, 0.16, -1.2], q: Q0},
+  {s: 3, c: 2, k: 0.6, p: [-1.3, 0.096, -1.0], q: Q0},
+  {s: 4, c: 7, k: 1, p: [-1.5, 0.301, -2.3], q: Q0},
+  {s: 4, c: 6, k: 1, p: [-1.8, 0.301, -2.0], q: Q0},
+  {s: 2, c: 3, k: 1, p: [-0.6, 1.35, -3.0], q: Q0, pin: true},
+  {s: 0, c: 4, k: 1, p: [-0.6, 1.542, -3.0], q: Q0},
+];
+
+let seed = 11;
+const rnd = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+/* ---------- renderer, cameras ---------- */
+const renderer = new T.WebGLRenderer({canvas: cv, antialias: true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+if (renderer.xr.setFoveation) renderer.xr.setFoveation(0.5);
+
+const scene = new T.Scene();
+const FOG = 0xcde3ff;
+scene.fog = new T.Fog(FOG, 70, 260);
+const camera = new T.PerspectiveCamera(70, 1, 0.03, 600);
+const rig = new T.Group();
+rig.add(camera); scene.add(rig);
+rig.position.set(0, 0, 0.3);
+const pcam = new T.PerspectiveCamera(42, 1, 0.1, 700);
+
+function resize(){
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (!w || !h || renderer.xr.isPresenting) return;
+  renderer.setSize(w, h, false);
+  pcam.aspect = w / h; pcam.updateProjectionMatrix();
+}
+const stageObserver = new ResizeObserver(resize);
+stageObserver.observe(stage);
+resize();
+
+/* ---------- sky and light ---------- */
+const sunDir = new T.Vector3(10, 16, 6).normalize();
+const sky = new T.Mesh(new T.SphereGeometry(450, 32, 16), new T.ShaderMaterial({
+  side: T.BackSide, depthWrite: false, fog: false,
+  uniforms: {top: {value: new T.Color(0x2a66d9)}, mid: {value: new T.Color(FOG)}, low: {value: new T.Color(0xffd4ad)}, sun: {value: sunDir}},
+  vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 mid; uniform vec3 low; uniform vec3 sun; varying vec3 vP; void main(){ vec3 d = normalize(vP); float h = d.y; vec3 c = h > 0.0 ? mix(mid, top, pow(h, 0.55)) : mix(mid, low, pow(min(-h * 1.6, 1.0), 0.7)); float s = max(dot(d, sun), 0.0); c += vec3(1.0, 0.93, 0.78) * (pow(s, 700.0) * 1.4 + pow(s, 14.0) * 0.22); gl_FragColor = vec4(c, 1.0); }'
+}));
+sky.renderOrder = -1;
+scene.add(sky);
+
+scene.add(new T.HemisphereLight(0xdcebff, 0x9a8f7a, 0.72));
+const sunL = new T.DirectionalLight(0xfff0d8, 0.85);
+sunL.position.copy(sunDir).multiplyScalar(30);
+sunL.castShadow = true;
+const sc = sunL.shadow.camera;
+sc.left = -16; sc.right = 16; sc.top = 16; sc.bottom = -16; sc.near = 5; sc.far = 70;
+sunL.shadow.mapSize.set(1024, 1024);
+sunL.shadow.bias = -0.0012;
+sunL.shadow.normalBias = 0.05;
+scene.add(sunL, sunL.target);
+
+const mat = (c, o) => new T.MeshStandardMaterial(Object.assign({color: c, roughness: 0.9, metalness: 0}, o || {}));
+
+/* ---------- physics ---------- */
+const world = new C.World();
+world.gravity.set(0, -9.8, 0);
+world.broadphase = new C.SAPBroadphase(world);
+world.allowSleep = true;
+world.solver.iterations = 12;
+world.defaultContactMaterial.friction = 0.55;
+world.defaultContactMaterial.restitution = 0.12;
+const ground = new C.Body({mass: 0});
+ground.addShape(new C.Plane());
+ground.quaternion.setFromAxisAngle(new C.Vec3(1, 0, 0), -Math.PI / 2);
+ground.collisionFilterGroup = 2;
+world.addBody(ground);
+
+function staticBody(shape, x, y, z, ry){
+  const b = new C.Body({mass: 0});
+  b.addShape(shape);
+  b.position.set(x, y, z);
+  if (ry) b.quaternion.setFromAxisAngle(new C.Vec3(0, 1, 0), ry);
+  b.collisionFilterGroup = 4;
+  world.addBody(b);
+  return b;
+}
+
+/* ---------- island ---------- */
+function jitter(g, amt){
+  const p = g.attributes.position, m = new Map();
+  let maxY = -Infinity;
+  for (let i = 0; i < p.count; i++) maxY = Math.max(maxY, p.getY(i));
+  for (let i = 0; i < p.count; i++){
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    if (y > maxY - 1e-3) continue;
+    const k = Math.round(x * 50) + '|' + Math.round(y * 50) + '|' + Math.round(z * 50);
+    let d = m.get(k);
+    if (!d){ d = [(rnd() - 0.5) * amt, (rnd() - 0.5) * amt, (rnd() - 0.5) * amt]; m.set(k, d); }
+    p.setXYZ(i, x + d[0], y + d[1], z + d[2]);
+  }
+  g.computeVertexNormals();
+}
+const grassMat = mat(0x56a53b, {roughness: 1});
+const dirtMat = mat(0x8b5a3c, {flatShading: true});
+const rockMat = mat(0x938a98, {flatShading: true});
+const top = new T.Mesh(new T.CylinderGeometry(R, R, 0.3, 72), grassMat);
+top.position.y = -0.15; top.receiveShadow = true; scene.add(top);
+const dirt = new T.Mesh(new T.CylinderGeometry(R - 0.02, R * 0.86, 1.4, 72, 1, true), dirtMat);
+dirt.position.y = -1.0; scene.add(dirt);
+const rockGeo = new T.ConeGeometry(R * 0.86, 11, 18, 5, true);
+rockGeo.rotateX(Math.PI); jitter(rockGeo, 0.9);
+const rock = new T.Mesh(rockGeo, rockMat);
+rock.position.y = -1.7 - 5.5; scene.add(rock);
+
+const pond = new T.Mesh(new T.CircleGeometry(1.9, 40), new T.MeshStandardMaterial({color: 0x3a93c8, roughness: 0.15, metalness: 0.1}));
+pond.rotation.x = -Math.PI / 2; pond.position.set(5.5, 0.008, 4.8); pond.receiveShadow = true; scene.add(pond);
+const shore = new T.Mesh(new T.RingGeometry(1.88, 2.3, 40), mat(0xe9d8a6));
+shore.rotation.x = -Math.PI / 2; shore.position.set(5.5, 0.006, 4.8); shore.receiveShadow = true; scene.add(shore);
+
+const solid = [top];
+function tree(x, z, s){
+  const g = new T.Group();
+  g.position.set(x, 0, z); g.scale.setScalar(s);
+  const trunk = new T.Mesh(new T.CylinderGeometry(0.16, 0.24, 2.2, 8), mat(0x7a4b2e, {flatShading: true}));
+  trunk.position.y = 1.1; g.add(trunk);
+  [[0, 2.6, 0, 1.25, 0x3f9a45], [0.35, 3.3, 0.15, 0.95, 0x56b04b], [-0.3, 3.1, -0.25, 0.8, 0x4aa548]].forEach(([a, b, c, r, col]) => {
+    const f = new T.Mesh(new T.IcosahedronGeometry(r, 0), mat(col, {flatShading: true}));
+    f.position.set(a, b, c); f.rotation.set(rnd() * 3, rnd() * 3, 0); g.add(f);
+  });
+  g.traverse(o => { if (o.isMesh){ o.castShadow = true; o.receiveShadow = true; } });
+  return g;
+}
+[[9.5, -6, 1], [-8.5, -8, 1.15], [-11, 3.5, 0.9], [5, 10.5, 1.05], [11.2, 3.2, 0.85]].forEach(([x, z, s]) => {
+  const g = tree(x, z, s); scene.add(g);
+  g.traverse(o => { if (o.isMesh) solid.push(o); });
+  staticBody(new C.Box(new C.Vec3(0.22 * s, 1.1 * s, 0.22 * s)), x, 1.1 * s, z);
+  staticBody(new C.Sphere(1.15 * s), x, 2.75 * s, z);
+});
+[[-6, 10.2, 0.8], [12, -1.5, 0.6], [2, -12, 0.9], [-12.2, -3, 0.5]].forEach(([x, z, s]) => {
+  const m = new T.Mesh(new T.IcosahedronGeometry(1, 0), rockMat);
+  m.scale.set(s, s * 0.55, s * 0.8); m.position.set(x, s * 0.15, z); m.rotation.y = rnd() * 3;
+  m.castShadow = m.receiveShadow = true; scene.add(m); solid.push(m);
+  staticBody(new C.Sphere(s * 0.62), x, s * 0.1, z);
+});
+
+/* welcome sign */
+const signCv = document.createElement('canvas'); signCv.width = 1024; signCv.height = 704;
+const signTex = new T.CanvasTexture(signCv);
+const sign = new T.Group();
+const board = new T.Mesh(new T.PlaneGeometry(1.6, 1.1), new T.MeshBasicMaterial({map: signTex}));
+board.position.set(0, 1.5, 0.026);
+const boardBack = new T.Mesh(new T.BoxGeometry(1.7, 1.2, 0.05), mat(0x8b5a3c));
+boardBack.position.y = 1.5; boardBack.castShadow = true;
+sign.add(board, boardBack);
+[-0.6, 0.6].forEach(x => { const p = new T.Mesh(new T.CylinderGeometry(0.045, 0.05, 1.0, 8), mat(0x6d4329)); p.position.set(x, 0.5, 0); p.castShadow = true; sign.add(p); });
+const SX = -2.8, SZ = -0.6, SRY = Math.atan2(0 - SX, 0.3 - SZ);
+sign.position.set(SX, 0, SZ); sign.rotation.y = SRY;
+scene.add(sign); solid.push(board, boardBack);
+staticBody(new C.Box(new C.Vec3(0.85, 0.6, 0.03)), SX, 1.5, SZ, SRY);
+const SIGN_ROWS = [
+  ['Trigger', 'Use your tool. Build puts a block in your hand.'],
+  ['Grip', 'Grab anything, near or far. Let go to throw.'],
+  ['Sticks', 'Left walks. Right turns, or reels in what you hold.'],
+  ['A · B', 'Next tool · Undo'],
+  ['X · Y', 'Next shape · Show or hide the palette'],
+  ['Palette', 'Point at it on your left hand to choose.'],
+];
+function wrap(x, text, maxW){
+  const words = text.split(' '), lines = []; let line = '';
+  for (const w of words){ const t = line ? line + ' ' + w : w; if (x.measureText(t).width > maxW && line){ lines.push(line); line = w; } else line = t; }
+  if (line) lines.push(line);
+  return lines;
+}
+function drawSign(){
+  const x = signCv.getContext('2d'), W = 1024, H = 704;
+  x.fillStyle = '#fffaf0'; x.fillRect(0, 0, W, H);
+  x.textBaseline = 'alphabetic'; x.textAlign = 'left';
+  x.fillStyle = '#13203a'; x.font = '600 78px Fredoka, sans-serif'; x.fillText('Driftyard', 56, 108);
+  x.fillStyle = '#4b5873'; x.font = '700 32px Nunito, sans-serif'; x.fillText('How to play', 56, 154);
+  let y = 226;
+  for (const [k, v] of SIGN_ROWS){
+    x.font = '800 32px Nunito, sans-serif'; x.fillStyle = '#d9431f'; x.fillText(k, 56, y);
+    x.font = '700 32px Nunito, sans-serif'; x.fillStyle = '#13203a';
+    const ls = wrap(x, v, W - 270 - 50);
+    ls.forEach((l, i) => x.fillText(l, 270, y + i * 40));
+    y += ls.length * 40 + 16;
+  }
+  signTex.needsUpdate = true;
+}
+
+/* clouds and far islands */
+const clouds = new T.Group(); scene.add(clouds);
+const puffGeo = new T.IcosahedronGeometry(1, 1);
+const cloudMat = new T.MeshStandardMaterial({color: 0xffffff, roughness: 1, flatShading: true, emissive: 0x3b4660});
+for (let i = 0; i < 22; i++){
+  const g = new T.Group(), n = 3 + (rnd() * 4 | 0);
+  for (let j = 0; j < n; j++){
+    const m = new T.Mesh(puffGeo, cloudMat), s = 1.6 + rnd() * 2.2;
+    m.scale.set(s * 1.3, s * 0.75, s); m.position.set((j - n / 2) * 2.2 + rnd(), rnd() * 0.8, (rnd() - 0.5) * 2); g.add(m);
+  }
+  const a = rnd() * Math.PI * 2, low = i < 8, d = low ? 8 + rnd() * 80 : 40 + rnd() * 90;
+  g.position.set(Math.sin(a) * d, low ? -24 - rnd() * 14 : -6 + rnd() * 26, Math.cos(a) * d);
+  g.rotation.y = rnd() * 3; g.scale.setScalar(1 + rnd() * 1.5);
+  clouds.add(g);
+}
+const farIslands = [];
+for (let i = 0; i < 6; i++){
+  const g = new T.Group(), r = 2.5 + rnd() * 3;
+  const t = new T.Mesh(new T.CylinderGeometry(r, r * 0.9, 0.6, 20), grassMat); t.position.y = -0.3; g.add(t);
+  const cg = new T.ConeGeometry(r * 0.9, r * 1.8, 9, 2, true); cg.rotateX(Math.PI); jitter(cg, r * 0.15);
+  const c = new T.Mesh(cg, rockMat); c.position.y = -0.6 - r * 0.9; g.add(c);
+  if (rnd() > 0.3) g.add(tree((rnd() - 0.5) * r, (rnd() - 0.5) * r, 0.6 + rnd() * 0.6));
+  const a = i / 6 * Math.PI * 2 + rnd() * 0.6, d = 55 + rnd() * 45;
+  g.position.set(Math.sin(a) * d, -8 + rnd() * 20, Math.cos(a) * d);
+  g.userData.y = g.position.y; g.userData.ph = rnd() * 6;
+  scene.add(g); farIslands.push(g);
+}
+
+/* ---------- blocks ---------- */
+const objs = new Map(), pick = [];
+let nextId = 1, dirty = true;
+const geoCache = {}, edgeCache = {};
+const pinLineMat = new T.LineBasicMaterial({color: 0xffffff});
+const pinRingMat = new T.MeshBasicMaterial({color: 0xffffff});
+function geoFor(s, k){
+  const key = s + ':' + k;
+  if (geoCache[key]) return geoCache[key];
+  const sh = SHAPES[s];
+  const g = sh.t === 'box' ? new T.BoxGeometry(sh.e[0] * k, sh.e[1] * k, sh.e[2] * k)
+    : sh.t === 'ball' ? new T.SphereGeometry(sh.r * k, 24, 16)
+    : new T.CylinderGeometry(sh.r * k, sh.r * k, sh.h * k, 20);
+  return geoCache[key] = g;
+}
+function pinMarkFor(s, k){
+  const key = s + ':' + k, sh = SHAPES[s];
+  if (sh.t === 'ball'){
+    if (!edgeCache[key]){ edgeCache[key] = new T.TorusGeometry(sh.r * k * 1.03, 0.007, 6, 36); edgeCache[key].rotateX(Math.PI / 2); }
+    return new T.Mesh(edgeCache[key], pinRingMat);
+  }
+  if (!edgeCache[key]) edgeCache[key] = new T.EdgesGeometry(geoFor(s, k), 30);
+  const l = new T.LineSegments(edgeCache[key], pinLineMat);
+  l.scale.setScalar(1.015);
+  return l;
+}
+const maxDim = s => { const sh = SHAPES[s]; return sh.t === 'box' ? Math.max(...sh.e) : sh.t === 'ball' ? sh.r * 2 : Math.max(sh.r * 2, sh.h); };
+const halfZ = s => { const sh = SHAPES[s]; return sh.t === 'box' ? sh.e[2] / 2 : sh.r; };
+function volume(s, k){
+  const sh = SHAPES[s], k3 = k * k * k;
+  return sh.t === 'box' ? sh.e[0] * sh.e[1] * sh.e[2] * k3 : sh.t === 'ball' ? 4 / 3 * Math.PI * sh.r ** 3 * k3 : Math.PI * sh.r * sh.r * sh.h * k3;
+}
+function addShape(body, s, k){
+  const sh = SHAPES[s];
+  if (sh.t === 'box') body.addShape(new C.Box(new C.Vec3(sh.e[0] * k / 2, sh.e[1] * k / 2, sh.e[2] * k / 2)));
+  else if (sh.t === 'ball') body.addShape(new C.Sphere(sh.r * k));
+  else {
+    const q = new C.Quaternion(); q.setFromAxisAngle(new C.Vec3(1, 0, 0), -Math.PI / 2);
+    body.addShape(new C.Cylinder(sh.r * k, sh.r * k, sh.h * k, 12), new C.Vec3(0, 0, 0), q);
+  }
+}
+function syncMesh(o){
+  const b = o.body;
+  o.mesh.position.set(b.position.x, b.position.y, b.position.z);
+  o.mesh.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+}
+function addObj(d){
+  const s = d.s, k = d.k;
+  let id = Number.isInteger(d.id) && d.id > 0 && !objs.has(d.id) ? d.id : nextId;
+  nextId = Math.max(nextId, id + 1);
+  const mesh = new T.Mesh(geoFor(s, k), new T.MeshStandardMaterial({color: COLORS[d.c], roughness: 0.55, metalness: 0.02}));
+  mesh.castShadow = mesh.receiveShadow = true;
+  const mark = pinMarkFor(s, k);
+  mark.visible = !!d.pin; mesh.add(mark);
+  const mass = Math.max(0.3, volume(s, k) * 500);
+  const body = new C.Body({mass: d.pin ? 0 : mass});
+  addShape(body, s, k);
+  body.position.set(d.p[0], d.p[1], d.p[2]);
+  body.quaternion.set(d.q[0], d.q[1], d.q[2], d.q[3]); body.quaternion.normalize();
+  body.linearDamping = S.grav === 2 ? 0.08 : 0.02;
+  body.angularDamping = 0.06;
+  body.allowSleep = true; body.sleepSpeedLimit = 0.12; body.sleepTimeLimit = 0.5;
+  const o = {id, s, c: d.c, k, pin: !!d.pin, mesh, body, mass, held: null, mark};
+  body.addEventListener('collide', e => onCollide(o, e));
+  mesh.userData.o = o;
+  scene.add(mesh); world.addBody(body); objs.set(id, o); pick.push(mesh);
+  syncMesh(o); dirty = true;
+  return o;
+}
+function removeObj(o){
+  if (o.held) release(o.held, false);
+  scene.remove(o.mesh); o.mesh.material.dispose();
+  world.remove(o.body);
+  objs.delete(o.id);
+  const i = pick.indexOf(o.mesh); if (i >= 0) pick.splice(i, 1);
+  o.mesh = null; dirty = true;
+}
+function setMode(o, m){
+  const b = o.body;
+  b.type = m === 'dyn' ? C.Body.DYNAMIC : m === 'kin' ? C.Body.KINEMATIC : C.Body.STATIC;
+  b.mass = m === 'dyn' ? o.mass : 0;
+  b.updateMassProperties();
+  b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0);
+  b.wakeUp();
+}
+const r3 = v => Math.round(v * 1000) / 1000, r4 = v => Math.round(v * 10000) / 10000;
+function ser(o){
+  const p = o.body.position, q = o.body.quaternion;
+  return {id: o.id, s: o.s, c: o.c, k: o.k, p: [r3(p.x), r3(p.y), r3(p.z)], q: [r4(q.x), r4(q.y), r4(q.z), r4(q.w)], pin: o.pin};
+}
+function paint(o, c){ o.c = c; o.mesh.material.color.set(COLORS[c]); dirty = true; }
+function togglePin(o){
+  o.pin = !o.pin; o.mark.visible = o.pin;
+  if (!o.held) setMode(o, o.pin ? 'static' : 'dyn');
+  dirty = true;
+}
+function setAll(list){
+  for (const h of HL) if (h.held) release(h, false);
+  for (const o of [...objs.values()]) removeObj(o);
+  for (const d of list) addObj(d);
+  drawPalette();
+}
+
+/* ---------- particles ---------- */
+const partGeo = new T.BoxGeometry(0.035, 0.035, 0.035);
+const parts = [];
+for (let i = 0; i < 60; i++){
+  const m = new T.Mesh(partGeo, new T.MeshBasicMaterial({color: 0xffffff}));
+  m.visible = false; scene.add(m);
+  parts.push({m, v: new T.Vector3(), life: 0});
+}
+function poof(p, col){
+  let n = 0;
+  for (const q of parts){
+    if (q.life > 0) continue;
+    q.life = 0.6; q.m.visible = true; q.m.position.copy(p); q.m.material.color.set(col);
+    q.v.set(rnd() - 0.5, rnd() * 0.8 + 0.2, rnd() - 0.5).multiplyScalar(2.6);
+    if (++n >= 14) break;
+  }
+}
+
+/* ---------- sound ---------- */
+let ac = null, out = null, noiseBuf = null, lastKnock = 0;
+function initAudio(){
+  try {
+    if (!ac){
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      out = ac.createGain(); out.gain.value = 0.9; out.connect(ac.destination);
+      noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.5, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    ac.resume();
+  } catch (e) { ac = null; }
+}
+function tone(f, dur, type, vol, slide){
+  if (!ac || vol <= 0) return;
+  const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(f * slide, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.03);
+}
+function noise(dur, vol, freq, q, type){
+  if (!ac || vol <= 0) return;
+  const t = ac.currentTime, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = noiseBuf; f.type = type || 'lowpass'; f.frequency.value = freq; f.Q.value = q || 1;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(out); s.start(t); s.stop(t + dur + 0.03);
+}
+const sfx = {
+  pop(){ tone(520, 0.09, 'sine', 0.16, 1.7); },
+  grab(){ tone(260, 0.06, 'triangle', 0.12, 1.4); },
+  tick(){ tone(1100, 0.03, 'square', 0.04); },
+  paint(){ tone(640, 0.14, 'sine', 0.12, 1.3); noise(0.12, 0.05, 3000, 1, 'highpass'); },
+  pin(){ tone(1500, 0.05, 'sine', 0.08); noise(0.08, 0.2, 700, 2); },
+  push(){ noise(0.25, 0.2, 900, 0.8, 'bandpass'); },
+  erase(){ tone(420, 0.2, 'sawtooth', 0.05, 0.35); noise(0.2, 0.08, 1800, 1, 'bandpass'); },
+  undo(){ tone(560, 0.1, 'sine', 0.1, 0.7); },
+  no(){ tone(150, 0.12, 'square', 0.05); },
+};
+const headPos = new T.Vector3();
+function onCollide(o, e){
+  if (!ac || !renderer.xr.isPresenting || !o.mesh) return;
+  const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
+  if (v < 0.9) return;
+  if (o.held) pulse(o.held, Math.min(1, v / 6), 25);
+  const now = ac.currentTime;
+  if (now - lastKnock < 0.035) return;
+  lastKnock = now;
+  const vol = Math.min(1, (v - 0.9) / 5) * 0.5 / (1 + headPos.distanceTo(o.mesh.position) * 0.3);
+  const f = 900 / Math.sqrt(o.k) * (SHAPES[o.s].t === 'ball' ? 0.7 : 1);
+  noise(0.12, vol, f, 2); tone(f * 0.35, 0.09, 'sine', vol * 0.6, 0.6);
+}
+function pulse(h, v, ms){
+  try {
+    const a = h && h.src && h.src.gamepad && h.src.gamepad.hapticActuators && h.src.gamepad.hapticActuators[0];
+    if (a && a.pulse){ const p = a.pulse(v, ms); if (p && p.catch) p.catch(() => {}); }
+  } catch (e) {}
+}
+
+/* ---------- wrist palette ---------- */
+const PW = 512, PH = 704;
+const pcv = document.createElement('canvas'); pcv.width = PW; pcv.height = PH;
+const px = pcv.getContext('2d');
+const ptex = new T.CanvasTexture(pcv); ptex.anisotropy = 4;
+const panel = new T.Mesh(new T.PlaneGeometry(0.2, 0.2 * PH / PW), new T.MeshBasicMaterial({map: ptex, transparent: true}));
+panel.position.set(0.01, 0.11, -0.02); panel.rotation.x = -0.85;
+const UI = [];
+const cell = (kind, i, x, y, w, h, label) => UI.push({kind, i, x, y, w, h, label, key: kind + i});
+TOOLS.forEach((t, i) => cell('tool', i, 16 + (i % 3) * 164, 88 + (i / 3 | 0) * 72, 152, 64, t.n));
+SHAPES.forEach((s, i) => cell('shape', i, 16 + i * 98, 258, 88, 82, s.n));
+COLORS.forEach((c, i) => cell('color', i, 16 + i * 61, 372, 53, 56, ''));
+SIZES.forEach((s, i) => cell('size', i, 16 + i * 164, 462, 152, 56, s.n));
+GRAVS.forEach((g, i) => cell('grav', i, 16 + i * 164, 552, 152, 56, g.n));
+['Undo', 'Clear all', 'Reset'].forEach((n, i) => cell('act', i, 16 + i * 164, 626, 152, 62, n));
+let hoverKey = '';
+function isSel(u){
+  return u.kind === 'tool' ? S.tool === u.i : u.kind === 'shape' ? S.shape === u.i : u.kind === 'color' ? S.color === u.i
+    : u.kind === 'size' ? S.size === u.i : u.kind === 'grav' ? S.grav === u.i : false;
+}
+function rr(x, y, w, h, r){
+  px.beginPath(); px.moveTo(x + r, y);
+  px.arcTo(x + w, y, x + w, y + h, r); px.arcTo(x + w, y + h, x, y + h, r);
+  px.arcTo(x, y + h, x, y, r); px.arcTo(x, y, x + w, y, r); px.closePath();
+}
+function iso(cx, cy, w, h, d, col){
+  const x0 = cx - (w + d) / 2, y0 = cy - (h - d) / 2;
+  px.lineWidth = 2; px.strokeStyle = 'rgba(0,0,0,0.35)';
+  const face = (pts, shade) => {
+    px.beginPath(); pts.forEach(([a, b], i) => i ? px.lineTo(a, b) : px.moveTo(a, b)); px.closePath();
+    px.fillStyle = col; px.fill();
+    if (shade){ px.fillStyle = shade; px.fill(); }
+    px.stroke();
+  };
+  face([[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]]);
+  face([[x0, y0], [x0 + d, y0 - d], [x0 + w + d, y0 - d], [x0 + w, y0]], 'rgba(255,255,255,0.35)');
+  face([[x0 + w, y0], [x0 + w + d, y0 - d], [x0 + w + d, y0 - d + h], [x0 + w, y0 + h]], 'rgba(0,0,0,0.25)');
+}
+function icon(i, cx, cy, col){
+  if (i === 0) iso(cx, cy, 30, 30, 12, col);
+  else if (i === 1) iso(cx, cy, 42, 20, 10, col);
+  else if (i === 2) iso(cx, cy, 58, 7, 10, col);
+  else if (i === 3){
+    px.beginPath(); px.arc(cx, cy, 18, 0, Math.PI * 2); px.fillStyle = col; px.fill();
+    px.lineWidth = 2; px.strokeStyle = 'rgba(0,0,0,0.35)'; px.stroke();
+    px.beginPath(); px.arc(cx - 6, cy - 6, 6, 0, Math.PI * 2); px.fillStyle = 'rgba(255,255,255,0.45)'; px.fill();
+  } else {
+    px.lineWidth = 2; px.strokeStyle = 'rgba(0,0,0,0.35)';
+    px.beginPath(); px.moveTo(cx - 10, cy - 18); px.lineTo(cx - 10, cy + 18); px.ellipse(cx, cy + 18, 10, 4, 0, Math.PI, 0, true); px.lineTo(cx + 10, cy - 18); px.closePath();
+    px.fillStyle = col; px.fill(); px.fillStyle = 'rgba(0,0,0,0.12)'; px.fill(); px.stroke();
+    px.beginPath(); px.ellipse(cx, cy - 18, 10, 4, 0, 0, Math.PI * 2); px.fillStyle = col; px.fill();
+    px.fillStyle = 'rgba(255,255,255,0.35)'; px.fill(); px.stroke();
+  }
+}
+function drawPalette(){
+  px.clearRect(0, 0, PW, PH);
+  rr(0, 0, PW, PH, 30); px.fillStyle = 'rgba(16,28,50,0.95)'; px.fill();
+  px.textBaseline = 'middle'; px.textAlign = 'left';
+  px.fillStyle = '#ffffff'; px.font = '600 34px Fredoka, sans-serif'; px.fillText('Driftyard', 20, 38);
+  px.textAlign = 'right'; px.fillStyle = '#9fb3d6'; px.font = '700 20px Nunito, sans-serif';
+  px.fillText(objs.size + ' / ' + MAX + ' blocks', PW - 20, 40);
+  px.textAlign = 'left';
+  [['Tool', 74], ['Shape', 244], ['Color', 358], ['Size', 448], ['Gravity', 538]].forEach(([t, y]) => px.fillText(t, 20, y));
+  for (const u of UI){
+    const sel = isSel(u), hov = u.key === hoverKey;
+    if (u.kind === 'color'){
+      rr(u.x, u.y, u.w, u.h, 12); px.fillStyle = COLORS[u.i]; px.fill();
+      if (sel || hov){ px.lineWidth = sel ? 6 : 3; px.strokeStyle = '#ffffff'; rr(u.x + 3, u.y + 3, u.w - 6, u.h - 6, 10); px.stroke(); }
+      continue;
+    }
+    rr(u.x, u.y, u.w, u.h, 14);
+    px.fillStyle = sel ? (u.kind === 'tool' ? TOOLS[u.i].c : '#ffffff') : hov ? '#3a5688' : '#22345a';
+    px.fill();
+    px.textAlign = 'center';
+    if (u.kind === 'shape'){
+      icon(u.i, u.x + u.w / 2, u.y + 32, COLORS[S.color]);
+      px.fillStyle = sel ? '#101c32' : '#ffffff'; px.font = '700 17px Nunito, sans-serif';
+      px.fillText(u.label, u.x + u.w / 2, u.y + 67);
+    } else {
+      px.fillStyle = sel ? '#101c32' : '#ffffff'; px.font = '600 24px Fredoka, sans-serif';
+      px.fillText(u.label, u.x + u.w / 2, u.y + u.h / 2 + 1);
+    }
+    px.textAlign = 'left';
+  }
+  ptex.needsUpdate = true;
+}
+function uiAt(uv){
+  const x = uv.x * PW, y = (1 - uv.y) * PH;
+  return UI.find(u => x >= u.x && x <= u.x + u.w && y >= u.y && y <= u.y + u.h) || null;
+}
+
+/* ---------- hands ---------- */
+const beamGeo = new T.BoxGeometry(0.003, 0.003, 1); beamGeo.translate(0, 0, -0.5);
+const dotGeo = new T.SphereGeometry(0.01, 12, 8);
+const shellMat = new T.MeshStandardMaterial({color: 0x23262d, roughness: 0.5});
+function makeHand(side){
+  const h = {side, src: null, ray: null, grip: null, prev: {}, held: null, by: null, hit: null, hover: null, near: null, snap: true,
+    gp: new T.Vector3(), gq: new T.Quaternion(), gs: new T.Vector3(), rd: new T.Vector3(), offP: new T.Vector3(), offQ: new T.Quaternion(),
+    hist: Array.from({length: 12}, () => ({t: -1, p: new T.Vector3(), q: new T.Quaternion()})), hi: 0};
+  const m = new T.Group();
+  const handle = new T.Mesh(new T.CylinderGeometry(0.018, 0.022, 0.12, 14), shellMat);
+  handle.rotation.x = Math.PI / 2; handle.position.z = 0.01;
+  h.ringMat = new T.MeshStandardMaterial({color: 0xffd23f, roughness: 0.4, emissive: 0x222222});
+  const ring = new T.Mesh(new T.TorusGeometry(0.038, 0.006, 8, 28), h.ringMat);
+  ring.position.set(side === 'left' ? 0.012 : -0.012, 0.03, -0.055); ring.rotation.x = Math.PI / 2 * 0.6;
+  const face = new T.Mesh(new T.CylinderGeometry(0.026, 0.026, 0.012, 20), shellMat);
+  face.position.set(0, 0.022, -0.045); face.rotation.x = 0.35;
+  m.add(handle, ring, face);
+  h.model = m;
+  h.beam = new T.Mesh(beamGeo, new T.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false}));
+  h.dot = new T.Mesh(dotGeo, new T.MeshBasicMaterial({color: 0xffffff}));
+  h.dot.visible = false; scene.add(h.dot);
+  h.prevMesh = new T.Mesh(geoFor(0, 1), new T.MeshStandardMaterial({color: COLORS[0], roughness: 0.5}));
+  h.prevMesh.position.set(0, 0.055, -0.08); m.add(h.prevMesh);
+  return h;
+}
+const hands = {left: makeHand('left'), right: makeHand('right')};
+const HL = [hands.left, hands.right];
+for (let i = 0; i < 2; i++){
+  const ray = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i);
+  rig.add(ray, grip);
+  ray.addEventListener('connected', e => {
+    const src = e.data, h = src && hands[src.handedness];
+    if (!h) return;
+    if (h.held) release(h, false);
+    h.src = src; h.ray = ray; h.grip = grip; h.prev = {};
+    ray.add(h.beam); grip.add(h.model);
+    if (h.side === 'left') grip.add(panel);
+  });
+  ray.addEventListener('disconnected', () => {
+    for (const h of HL) if (h.ray === ray){
+      if (h.held) release(h, false);
+      ray.remove(h.beam); grip.remove(h.model);
+      if (h.side === 'left') grip.remove(panel);
+      h.src = h.ray = h.grip = null; h.dot.visible = false; h.hover = h.near = h.hit = null;
+    }
+  });
+}
+function look(){
+  for (const h of HL){
+    h.ringMat.color.set(TOOLS[S.tool].c);
+    h.prevMesh.geometry = geoFor(S.shape, 1);
+    h.prevMesh.material.color.set(COLORS[S.color]);
+    h.prevMesh.scale.setScalar(0.045 / maxDim(S.shape));
+  }
+  panel.visible = S.palette;
+}
+
+/* ---------- interaction ---------- */
+const Y = new T.Vector3(0, 1, 0), one = new T.Vector3(1, 1, 1);
+const tv = new T.Vector3(), tv2 = new T.Vector3(), tv3 = new T.Vector3(), tv4 = new T.Vector3();
+const tq = new T.Quaternion(), tq2 = new T.Quaternion(), tm = new T.Matrix4(), tm2 = new T.Matrix4();
+const caster = new T.Raycaster(), rO = new T.Vector3();
+const pressed = b => !!(b && b.pressed);
+function edge(h, k, v){ const w = h.prev[k]; h.prev[k] = v; return v && !w ? 1 : (!v && w ? -1 : 0); }
+function axis(h, i){
+  const a = h.src.gamepad.axes, v = a.length >= 4 ? a[2 + i] : (a[i] || 0);
+  return Math.abs(v) < 0.12 ? 0 : v;
+}
+function cast(h){
+  rO.setFromMatrixPosition(h.ray.matrixWorld);
+  h.rd.set(0, 0, -1).transformDirection(h.ray.matrixWorld);
+  caster.set(rO, h.rd); caster.far = 25;
+  let best = null;
+  if (h.side === 'right' && S.palette && panel.parent){
+    const x = caster.intersectObject(panel, false)[0];
+    if (x) best = {d: x.distance, pt: x.point, panel: true, ui: x.uv ? uiAt(x.uv) : null};
+  }
+  for (const x of caster.intersectObjects(pick, false)){
+    const o = x.object.userData.o;
+    if (o.held === h) continue;
+    if (!best || x.distance < best.d) best = {d: x.distance, pt: x.point, o};
+    break;
+  }
+  const sx = caster.intersectObjects(solid, false)[0];
+  if (sx && (!best || sx.distance < best.d)) best = {d: sx.distance, pt: sx.point};
+  return best;
+}
+function distTo(o, p){
+  const m = o.mesh, sh = SHAPES[o.s], k = o.k;
+  tv.copy(p).sub(m.position).applyQuaternion(tq.copy(m.quaternion).invert());
+  if (sh.t === 'ball') return tv.length() - sh.r * k;
+  if (sh.t === 'cyl'){
+    const a = Math.hypot(tv.x, tv.z) - sh.r * k, b = Math.abs(tv.y) - sh.h * k / 2;
+    return Math.hypot(Math.max(a, 0), Math.max(b, 0)) + Math.min(Math.max(a, b), 0);
+  }
+  const dx = Math.abs(tv.x) - sh.e[0] * k / 2, dy = Math.abs(tv.y) - sh.e[1] * k / 2, dz = Math.abs(tv.z) - sh.e[2] * k / 2;
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dy, dz), 0);
+}
+function nearest(h){
+  let best = null, bd = 0.07;
+  for (const o of objs.values()){
+    if (o.held === h) continue;
+    const d = distTo(o, h.gp);
+    if (d < bd){ bd = d; best = o; }
+  }
+  return best;
+}
+function grab(h, o, by, quiet){
+  for (const x of HL) if (x !== h && x.held === o){ x.held = null; x.by = null; }
+  if (h.held) release(h, false);
+  o.held = h; h.held = o; h.by = by;
+  setMode(o, 'kin'); o.body.allowSleep = false;
+  tm.compose(o.mesh.position, o.mesh.quaternion, one);
+  tm2.copy(h.grip.matrixWorld).invert().multiply(tm);
+  tm2.decompose(h.offP, h.offQ, tv);
+  pulse(h, 0.35, 30);
+  if (!quiet) sfx.grab();
+}
+function drive(h, dt){
+  const b = h.held.body;
+  tm.compose(h.offP, h.offQ, one);
+  tm2.multiplyMatrices(h.grip.matrixWorld, tm);
+  tm2.decompose(tv, tq, tv2);
+  b.velocity.set((tv.x - b.position.x) / dt, (tv.y - b.position.y) / dt, (tv.z - b.position.z) / dt);
+  b.quaternion.set(tq.x, tq.y, tq.z, tq.w);
+  b.angularVelocity.set(0, 0, 0);
+}
+function toss(h, o){
+  // fastest ~30 ms span among the last 0.12 s of hand samples, so a throw keeps its speed
+  // even if the hand slows at release; works at any frame rate
+  const n = h.hist.length, at = j => h.hist[(h.hi - 1 - j + n * 2) % n], newest = at(0);
+  let a = null, b = null, bs = -1;
+  for (let j = 0; j < n - 1; j++){
+    const x = at(j);
+    if (x.t < 0 || newest.t - x.t > 0.12) break;
+    let y = null;
+    for (let k = 1; k <= 3 && j + k < n; k++){ const c = at(j + k); if (c.t < 0) break; y = c; if (x.t - c.t >= 0.03) break; }
+    if (!y) break;
+    const d = x.t - y.t;
+    if (d <= 0 || d > 0.2) continue;
+    const sp = x.p.distanceToSquared(y.p) / (d * d);
+    if (sp > bs){ bs = sp; a = x; b = y; }
+  }
+  if (!a) return;
+  const dt = a.t - b.t;
+  const v = tv.copy(a.p).sub(b.p).divideScalar(dt);
+  const dq = tq.copy(a.q).multiply(tq2.copy(b.q).invert());
+  if (dq.w < 0){ dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
+  const ang = 2 * Math.acos(Math.min(1, dq.w)), s = Math.sqrt(Math.max(0, 1 - dq.w * dq.w));
+  const w = tv2.set(0, 0, 0);
+  if (s > 1e-4) w.set(dq.x / s, dq.y / s, dq.z / s).multiplyScalar(ang / dt);
+  v.add(tv4.copy(w).cross(tv3.copy(o.mesh.position).sub(newest.p))).multiplyScalar(1.1);
+  if (v.length() > 25) v.setLength(25);
+  if (w.length() > 25) w.setLength(25);
+  o.body.velocity.set(v.x, v.y, v.z);
+  o.body.angularVelocity.set(w.x, w.y, w.z);
+}
+function release(h, throwIt){
+  const o = h.held;
+  if (!o) return;
+  h.held = null; h.by = null; o.held = null;
+  o.body.allowSleep = true;
+  if (o.pin) setMode(o, 'static');
+  else { setMode(o, 'dyn'); if (throwIt) toss(h, o); }
+  dirty = true;
+}
+function spawn(h, spec){
+  if (objs.size >= MAX){ sfx.no(); pulse(h, 0.6, 80); return; }
+  tv3.set(0, 0, -(0.05 + halfZ(spec.s) * spec.k)).applyMatrix4(h.grip.matrixWorld);
+  const o = addObj({s: spec.s, c: spec.c, k: spec.k, p: [tv3.x, tv3.y, tv3.z], q: [h.gq.x, h.gq.y, h.gq.z, h.gq.w], pin: false});
+  log({t: 'add', id: o.id});
+  grab(h, o, 't', true);
+  sfx.pop();
+  drawPalette();
+}
+function useTool(h){
+  const id = TOOLS[S.tool].id, o = h.near || h.hover, hit = h.hit;
+  if (id === 'build'){ if (!h.held) spawn(h, {s: S.shape, c: S.color, k: SIZES[S.size].k}); return; }
+  if (id === 'copy'){ if (o && !h.held) spawn(h, {s: o.s, c: o.c, k: o.k}); else sfx.no(); return; }
+  if (!o){ sfx.no(); return; }
+  if (id === 'paint'){
+    if (o.c !== S.color){ log({t: 'paint', id: o.id, c: o.c}); paint(o, S.color); sfx.paint(); pulse(h, 0.2, 20); }
+  } else if (id === 'pin'){
+    log({t: 'pin', id: o.id}); togglePin(o); sfx.pin(); pulse(h, 0.4, 30);
+  } else if (id === 'push'){
+    if (o.pin || o.held){ sfx.no(); return; }
+    const pt = o === h.hover && hit ? hit.pt : o.mesh.position;
+    const imp = new C.Vec3(h.rd.x, h.rd.y + 0.2, h.rd.z);
+    imp.normalize();
+    const f = o.mass * 6;
+    o.body.wakeUp();
+    o.body.applyImpulse(new C.Vec3(imp.x * f, imp.y * f, imp.z * f), new C.Vec3(pt.x, pt.y, pt.z));
+    sfx.push(); pulse(h, 0.5, 40);
+  } else if (id === 'erase'){
+    log({t: 'del', d: ser(o)});
+    poof(o.mesh.position, COLORS[o.c]); removeObj(o); drawPalette();
+    sfx.erase(); pulse(h, 0.5, 40);
+  }
+}
+
+const undoStack = [];
+function log(e){ undoStack.push(e); if (undoStack.length > 150) undoStack.shift(); }
+function undo(){
+  const e = undoStack.pop();
+  if (!e){ sfx.no(); return; }
+  const o = e.id != null ? objs.get(e.id) : null;
+  if (e.t === 'add'){ if (o){ poof(o.mesh.position, COLORS[o.c]); removeObj(o); } }
+  else if (e.t === 'del'){ if (!objs.has(e.d.id)) addObj(e.d); }
+  else if (e.t === 'paint'){ if (o) paint(o, e.c); }
+  else if (e.t === 'pin'){ if (o) togglePin(o); }
+  else if (e.t === 'set') setAll(e.objs);
+  sfx.undo(); drawPalette();
+}
+function clearAll(){
+  if (!objs.size){ sfx.no(); return; }
+  log({t: 'set', objs: [...objs.values()].map(ser)});
+  for (const o of objs.values()) poof(o.mesh.position, COLORS[o.c]);
+  setAll([]); sfx.erase();
+}
+function resetIsland(){
+  log({t: 'set', objs: [...objs.values()].map(ser)});
+  setAll(STARTER); sfx.pop();
+}
+function setGrav(i){
+  S.grav = i;
+  world.gravity.set(0, GRAVS[i].g, 0);
+  for (const o of objs.values()){
+    o.body.linearDamping = i === 2 ? 0.08 : 0.02;
+    if (o.body.type === C.Body.DYNAMIC) o.body.wakeUp();
+  }
+}
+function clickUI(u, h){
+  if (u.kind === 'tool') S.tool = u.i;
+  else if (u.kind === 'shape'){ S.shape = u.i; S.tool = 0; }
+  else if (u.kind === 'color'){ S.color = u.i; if (S.tool > 1) S.tool = 0; }
+  else if (u.kind === 'size'){ S.size = u.i; S.tool = 0; }
+  else if (u.kind === 'grav') setGrav(u.i);
+  else if (u.kind === 'act') [undo, clearAll, resetIsland][u.i]();
+  if (u.kind !== 'act') sfx.tick();
+  pulse(h, 0.25, 15);
+  look(); drawPalette(); dirty = true;
+}
+
+function handUpdate(h, dt, now){
+  if (!h.src || !h.src.gamepad || !h.grip || !h.grip.visible){
+    h.dot.visible = false; h.hover = h.near = h.hit = null;
+    return;
+  }
+  h.grip.matrixWorld.decompose(h.gp, h.gq, h.gs);
+  const e = h.hist[h.hi]; e.t = now; e.p.copy(h.gp); e.q.copy(h.gq); h.hi = (h.hi + 1) % h.hist.length;
+  const hit = h.ray.visible ? cast(h) : null;
+  h.hit = hit; h.hover = hit && hit.o ? hit.o : null;
+  h.near = h.held ? null : nearest(h);
+  const b = h.src.gamepad.buttons;
+  const te = edge(h, 't', pressed(b[0])), ge = edge(h, 'g', pressed(b[1]));
+  const ae = edge(h, 'a', pressed(b[4])), be = edge(h, 'b', pressed(b[5]));
+  if (te === 1){
+    if (hit && hit.panel){ if (hit.ui) clickUI(hit.ui, h); }
+    else useTool(h);
+  } else if (te === -1 && h.by === 't') release(h, true);
+  if (ge === 1 && !h.held){ const o = h.near || h.hover; if (o) grab(h, o, 'g'); }
+  else if (ge === -1 && h.by === 'g') release(h, true);
+  if (ae === 1){ if (h.side === 'right'){ S.tool = (S.tool + 1) % TOOLS.length; } else { S.shape = (S.shape + 1) % SHAPES.length; S.tool = 0; } sfx.tick(); look(); drawPalette(); }
+  if (be === 1){ if (h.side === 'right') undo(); else { S.palette = !S.palette; sfx.tick(); look(); } }
+  if (h.held && h.side === 'right'){
+    const ay = axis(h, 1);
+    if (ay){ const d = h.offP.length(); h.offP.setLength(Math.min(20, Math.max(0.05, d - ay * dt * (1.5 + d)))); }
+  }
+  if (h.held) drive(h, dt);
+  const col = hit && hit.panel ? '#ffffff' : TOOLS[S.tool].c;
+  h.beam.scale.z = hit ? hit.d : 1.5;
+  h.beam.material.opacity = hit ? 0.6 : 0.22;
+  h.beam.material.color.set(col);
+  h.dot.visible = !!hit;
+  if (hit){ h.dot.position.copy(hit.pt); h.dot.scale.setScalar(1 + hit.d * 0.35); h.dot.material.color.set(col); }
+  h.prevMesh.visible = h.side === 'right' && S.tool === 0 && !h.held;
+  if (h.prevMesh.visible) h.prevMesh.rotation.y += dt * 0.8;
+}
+let lit = [];
+function highlight(){
+  for (const o of lit) if (o.mesh) o.mesh.material.emissive.setHex(0);
+  lit = [];
+  for (const h of HL){
+    const o = h.held ? null : (h.near || h.hover);
+    if (o && o.mesh){ o.mesh.material.emissive.setHex(0x333333); lit.push(o); }
+  }
+}
+function turn(a){
+  rig.updateMatrixWorld(true); camera.getWorldPosition(tv2);
+  rig.position.sub(tv2).applyAxisAngle(Y, a).add(tv2);
+  rig.rotation.y += a;
+}
+function locomote(dt){
+  const L = hands.left, Rh = hands.right;
+  rig.updateMatrixWorld(true);
+  if (L.src && L.src.gamepad){
+    const ax = axis(L, 0), ay = axis(L, 1);
+    if (ax || ay){
+      camera.getWorldDirection(tv); tv.y = 0;
+      if (tv.lengthSq() < 1e-6) tv.set(0, 0, -1);
+      tv.normalize();
+      const sp = 2.4 * dt;
+      rig.position.x += (-tv.z * ax - tv.x * ay) * sp;
+      rig.position.z += (tv.x * ax - tv.z * ay) * sp;
+    }
+  }
+  if (Rh.src && Rh.src.gamepad){
+    const ax = axis(Rh, 0);
+    if (Rh.snap && Math.abs(ax) > 0.7){ Rh.snap = false; turn(ax > 0 ? -Math.PI / 6 : Math.PI / 6); }
+    else if (Math.abs(ax) < 0.3) Rh.snap = true;
+  }
+  rig.updateMatrixWorld(true); camera.getWorldPosition(headPos);
+  const r = Math.hypot(headPos.x, headPos.z), lim = R - 0.6;
+  if (r > lim){ const k = (r - lim) / r; rig.position.x -= headPos.x * k; rig.position.z -= headPos.z * k; }
+  rig.updateMatrixWorld(true); camera.getWorldPosition(headPos);
+}
+
+/* ---------- save ---------- */
+function state(){
+  return {v: 1, S: {tool: S.tool, shape: S.shape, color: S.color, size: S.size, grav: S.grav, palette: S.palette}, objs: [...objs.values()].map(ser)};
+}
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(state())); } catch (e) {} dirty = false; }
+addEventListener('pagehide', save);
+
+/* ---------- loop ---------- */
+let last = 0, lastSave = 0;
+const dead = [];
+function loop(t){
+  const dt = Math.min(1 / 30, Math.max(1 / 144, (t - last) / 1000 || 1 / 60));
+  last = t;
+  const xr = renderer.xr.isPresenting;
+  if (xr){
+    locomote(dt);
+    for (const h of HL) handUpdate(h, dt, t / 1000);
+    highlight();
+    const hk = hands.right.hit && hands.right.hit.panel && hands.right.hit.ui ? hands.right.hit.ui.key : '';
+    if (hk !== hoverKey){ hoverKey = hk; drawPalette(); }
+  }
+  world.step(dt);
+  let awake = false;
+  for (const o of objs.values()){
+    const b = o.body;
+    if (b.type === C.Body.DYNAMIC){
+      const p = b.position;
+      b.collisionFilterMask = (p.x * p.x + p.z * p.z > R * R || p.y < -0.35) ? 5 : -1;
+      if (p.y < -45) dead.push(o);
+      if (b.sleepState !== C.Body.SLEEPING) awake = true;
+    }
+    syncMesh(o);
+  }
+  if (dead.length){ for (const o of dead) removeObj(o); dead.length = 0; drawPalette(); }
+  for (const q of parts){
+    if (q.life <= 0) continue;
+    q.life -= dt;
+    q.m.position.addScaledVector(q.v, dt); q.v.y -= 3 * dt;
+    q.m.scale.setScalar(Math.max(0.01, q.life / 0.6));
+    if (q.life <= 0) q.m.visible = false;
+  }
+  clouds.rotation.y += dt * 0.006;
+  for (const g of farIslands) g.position.y = g.userData.y + Math.sin(t * 0.0004 + g.userData.ph) * 0.8;
+  if (!xr){
+    const ang = t * 0.00005 + 0.9;
+    const tanH = Math.tan(T.MathUtils.degToRad(pcam.fov / 2)) * pcam.aspect;
+    const D = Math.min(32, Math.max(16, 13.5 / tanH));
+    pcam.position.set(Math.sin(ang) * D, D * 0.36, Math.cos(ang) * D);
+    pcam.lookAt(0, -1.2, 0);
+  }
+  if (t - lastSave > 2500){ lastSave = t; if (dirty || awake) save(); }
+  renderer.render(scene, xr ? camera : pcam);
+}
+
+/* ---------- entering VR ---------- */
+let session = null;
+async function checkXR(){
+  if (session) return;
+  if (!navigator.xr){
+    btn.disabled = true;
+    setStatus('bad', window.isSecureContext === false ? 'VR needs a secure (https) page. Open it from an https address in your headset’s browser.' : 'This browser can’t do VR. Open this page in your headset’s browser, such as Meta Quest Browser.');
+    return;
+  }
+  try {
+    const ok = await navigator.xr.isSessionSupported('immersive-vr');
+    btn.disabled = !ok;
+    if (ok) setStatus('ok', 'Headset ready. Put it on and press Enter VR.');
+    else setStatus('bad', 'No VR headset found. Open this page in your headset’s browser, or connect a PC VR headset.');
+  } catch (e) {
+    btn.disabled = true;
+    setStatus('bad', 'This view blocks VR. Open the page on its own in your headset’s browser.');
+  }
+}
+if (navigator.xr && navigator.xr.addEventListener) navigator.xr.addEventListener('devicechange', checkXR);
+function onEnd(){
+  for (const h of HL) if (h.held) release(h, false);
+  session = null;
+  btn.textContent = 'Enter VR'; vrnote.hidden = true;
+  save(); resize(); checkXR();
+}
+btn.addEventListener('click', async () => {
+  if (session){ session.end(); return; }
+  initAudio();
+  btn.disabled = true;
+  try {
+    const s = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor', 'bounded-floor']});
+    let type = 'local-floor';
+    try { await s.requestReferenceSpace('local-floor'); } catch (e) { type = 'local'; }
+    renderer.xr.setReferenceSpaceType(type);
+    await renderer.xr.setSession(s);
+    session = s;
+    s.addEventListener('end', onEnd);
+    rig.position.y = type === 'local' ? 1.6 : 0;
+    btn.textContent = 'Exit VR'; btn.disabled = false; vrnote.hidden = false;
+    setStatus('ok', 'Playing in your headset.');
+  } catch (e) {
+    btn.disabled = false;
+    setStatus('bad', e && e.name === 'SecurityError' ? 'This view blocks VR. Open the page on its own in your headset’s browser.' : 'VR could not start: ' + (e && e.message || e));
+  }
+});
+
+/* ---------- boot ---------- */
+const ci = (v, n, d) => Number.isInteger(v) && v >= 0 && v < n ? v : d;
+const okNum = a => Array.isArray(a) && a.every(Number.isFinite);
+function valid(d){
+  return d && ci(d.s, SHAPES.length, -1) >= 0 && ci(d.c, COLORS.length, -1) >= 0 && typeof d.k === 'number' && d.k >= 0.3 && d.k <= 3
+    && okNum(d.p) && d.p.length === 3 && okNum(d.q) && d.q.length === 4;
+}
+function start(d){
+  let data = d && Array.isArray(d.objs) ? d : null;
+  if (!data) try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x && Array.isArray(x.objs)) data = x; } catch (e) {}
+  const s = data && data.S || {};
+  S.tool = ci(s.tool, TOOLS.length, 0); S.shape = ci(s.shape, SHAPES.length, 0); S.color = ci(s.color, COLORS.length, 0);
+  S.size = ci(s.size, SIZES.length, 1); S.palette = s.palette !== false;
+  setGrav(ci(s.grav, GRAVS.length, 0));
+  setAll(data ? data.objs.filter(valid).slice(0, MAX) : STARTER);
+  look(); drawPalette(); drawSign();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { drawPalette(); drawSign(); });
+  if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => state());
+  renderer.setAnimationLoop(loop);
+  checkXR();
+}
+const hot = window.claude && window.claude.hot;
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data || {});
+}
+}
+</script>
+</body>
+</html>
