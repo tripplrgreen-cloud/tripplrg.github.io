@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HoopCam VR — Basketball in VR</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <canvas id="gl"></canvas>
+
+  <!-- loading -->
+  <section id="loading" class="screen show">
+    <div class="loader">
+      <div class="ball-spin"></div>
+      <div class="brand">HOOP<span>CAM</span></div>
+      <div id="loadingText">Building the gym…</div>
+    </div>
+  </section>
+
+  <!-- landing page (outside the headset) -->
+  <section id="menu" class="screen">
+    <div class="menu-wrap">
+      <div class="title-block">
+        <div class="brand big">HOOP<span>CAM</span> <em class="vr-tag">VR</em></div>
+        <div class="tagline">Virtual-reality basketball · shoot with your real hands, jump to dunk</div>
+      </div>
+      <nav class="menu-list">
+        <button class="mbtn primary" id="enterVR" disabled><span>🥽</span> ENTER VR</button>
+        <button class="mbtn" data-action="settings">SETTINGS</button>
+      </nav>
+      <div id="xrStatus" class="xr-status">Checking for a VR headset…</div>
+      <ul class="howto">
+        <li><b>Grab</b> a ball: squeeze the grip button, or with hand tracking just close your hand around it.</li>
+        <li><b>Shoot</b> like a real shot: push up and flick, and let go. The ball leaves at your hand's real speed.</li>
+        <li><b>Jump:</b> A / X, or jump for real. Within ~3 m of a rim it becomes a <b>dunk jump</b>: get the ball over the rim and slam it through. Grab the rim to hang on it.</li>
+        <li><b>Move:</b> walk around your room, or use the left stick. Right stick turns. <b>Menu:</b> B / Y, or tap the orange button on your left wrist.</li>
+      </ul>
+      <div class="menu-foot">
+        <span class="chip">WebXR · Quest / PC VR · hand tracking or controllers</span>
+        <span class="chip">Rapier physics · Three.js</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- settings -->
+  <section id="settings" class="screen">
+    <div class="panel wide">
+      <header><h2>Settings</h2><button class="ghost" data-back>← Back</button></header>
+      <div class="settings-grid" id="settingsGrid"></div>
+      <div class="settings-actions">
+        <button class="sbtn danger" id="resetSettings">Reset to defaults</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
